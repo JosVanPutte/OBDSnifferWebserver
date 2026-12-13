@@ -64,7 +64,12 @@ void tryConnect() {
     Serial.printf(".\n%sconnected to the WiFi.\n", connected ? "" : "NOT ");
     if (!connected) {
       // out in the car we need AP mode
-      setNonVolatile(nvs, "ap_mode", "on");
+      setNonVolatile(nvs, "ap_mode", "1");
+      // start the AP right away so the CYD/phone can still connect this boot
+      WiFi.mode(WIFI_AP);
+      WiFi.softAP("OBDSniffer", "");
+      Serial.print("OBDSniffer IP address: ");
+      Serial.println(WiFi.softAPIP());
     } else {
       IPAddress myIP = WiFi.localIP();
       Serial.print("OBDSniffer IP address: ");
@@ -150,7 +155,7 @@ void config(AsyncWebServerRequest *request) {
     Serial.println(configStr) ;
     setNonVolatile(nvs, "config", configStr.c_str());
     initConfig();
-    PID = std::stoi(getConfig("code"), NULL, 16);
+    PID = (uint16_t)strtol(getConfig("code"), NULL, 16);
     Serial.printf("label %s PID %s = %d\n", getConfig("name"),getConfig("code"), PID);
     jsonValid = true;
   }
@@ -170,6 +175,8 @@ void wifi(AsyncWebServerRequest *request) {
 
 // Can Frame
 CanFrame CANFrame;
+// protects CANFrame (written by CANReader task, read by web handler)
+portMUX_TYPE frameMux = portMUX_INITIALIZER_UNLOCKED;
 
 // get the 16 bits value at the byte offset
 int16_t getInt16(const uint8_t *charPtr, bool isLittleEndian) {
@@ -204,7 +211,9 @@ void CANReader(void *par) {
       int16_t msgPID = getPID(receivedOBD2Frame);
       if (msgPID == PID) {
          digitalWrite(BLUE, HIGH);
+         portENTER_CRITICAL(&frameMux);
          CANFrame = receivedOBD2Frame;
+         portEXIT_CRITICAL(&frameMux);
       }
     }
     delay(1);
@@ -216,9 +225,20 @@ float getCANValue() {
    
     float finalValue = 0;
 
+    // take a consistent snapshot of the frame
+    CanFrame frame;
+    portENTER_CRITICAL(&frameMux);
+    frame = CANFrame;
+    portEXIT_CRITICAL(&frameMux);
+
+    // keep reads inside the 8 byte payload
+    int offset = currentCfg.offset;
+    if (offset < 0) offset = 0;
+    if (offset > 6) offset = 6;
+
     if (currentCfg.isByte) {
         // --- BYTE LOGICA (Unsigned 8-bit + Min Value) ---
-        uint8_t rawByte = CANFrame.data[currentCfg.offset];
+        uint8_t rawByte = frame.data[offset];
        
         if (currentCfg.bits < 8 && currentCfg.bits > 0) {
             rawByte &= (uint8_t)((1 << currentCfg.bits) - 1);
@@ -230,7 +250,7 @@ float getCANValue() {
     } else {
         // --- WORD LOGICA (Signed 16-bit) ---
         // We gaan ervan uit dat getInt16 de endianness correct afhandelt
-        int16_t rawWord = getInt16(&CANFrame.data[currentCfg.offset], currentCfg.isLittleEndian);
+        int16_t rawWord = getInt16(&frame.data[offset], currentCfg.isLittleEndian);
        
         if (currentCfg.bits < 16 && currentCfg.bits > 0) {
             uint16_t mask = (uint16_t)((1 << currentCfg.bits) - 1);
@@ -252,6 +272,7 @@ float getCANValue() {
         finalValue = round(finalValue);
     }
 
+    if (isnan(finalValue) || isinf(finalValue)) finalValue = 0; // keep the JSON valid
     digitalWrite(BUILTIN, LOW);
     return finalValue;
 }
@@ -260,6 +281,7 @@ void setup() {
   Serial.begin(115200);
   nvs = initNvs();
   tryConnect();
+  WiFi.setSleep(false); // power-save can make the SoftAP drop later requests
   pinMode(BUILTIN, OUTPUT);
   pinMode(GREEN, OUTPUT);
   pinMode(BLUE, OUTPUT);
@@ -272,7 +294,7 @@ void setup() {
     } else {
       jsonValid = true;
       Serial.println("deserialization OK");
-      PID = std::stoi(getConfig("code"), NULL, 16);
+      PID = (uint16_t)strtol(getConfig("code"), NULL, 16);
       initConfig();
       Serial.printf("label %s PID %s = %d\n", getConfig("name"),getConfig("code"), PID);
     }
