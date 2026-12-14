@@ -205,20 +205,39 @@ int16_t getPID(const CanFrame& frame)
 }
 
 void CANReader(void *par) {
-  while (1) {
-    CanFrame receivedOBD2Frame;
-    while(ESP32Can.readFrame(receivedOBD2Frame)) {
-      int16_t msgPID = getPID(receivedOBD2Frame);
-      if (msgPID == PID) {
-         digitalWrite(BLUE, HIGH);
-         portENTER_CRITICAL(&frameMux);
-         CANFrame = receivedOBD2Frame;
-         portEXIT_CRITICAL(&frameMux);
-      }
-    }
-    delay(1);
-    digitalWrite(BLUE, LOW);
-  }
+	// In CANReader task: stuur elke interval een OBD-II request voor de geconfigureerde 1-byte PID
+	uint32_t lastReq = 0;
+	while (1) {
+	  uint32_t now = millis();
+	  uint32_t interval = currentCfg.ms > 0 ? (uint32_t)currentCfg.ms : 500;
+	  if (now - lastReq >= interval && PID > 0) {
+		lastReq = now;
+		CanFrame req = {0};
+		req.identifier = 0x7DF;
+		req.extd = 0;
+		req.rtr = 0;
+		req.data_length_code = 8;
+		req.data[0] = 0x02;
+		req.data[1] = 0x01;
+		req.data[2] = (uint8_t)(PID & 0xFF);
+		ESP32Can.writeFrame(req);
+	  }
+
+	  CanFrame rxFrame;
+	  while (ESP32Can.readFrame(rxFrame)) {
+		// Standaard OBD-II response (0x7E8..0x7EF): data[1] == (0x40 | mode), data[2] == PID
+		if (!rxFrame.extd && rxFrame.identifier >= 0x7E8 && rxFrame.identifier <= 0x7EF) {
+		  if (rxFrame.data_length_code >= 4 && rxFrame.data[1] == 0x41 && rxFrame.data[2] == (uint8_t)(PID & 0xFF)) {
+			digitalWrite(BLUE, HIGH);
+			portENTER_CRITICAL(&frameMux);
+			CANFrame = rxFrame;
+			portEXIT_CRITICAL(&frameMux);
+		  }
+		}
+	  }
+	  delay(1);
+	  digitalWrite(BLUE, LOW);
+	}
 }
 float getCANValue() {
     digitalWrite(BUILTIN, HIGH);
@@ -527,12 +546,8 @@ void setup() {
   });
   OBDServer.begin();
   Serial.println("Web server started. Open the IP in your browser.");
-  // CAN frames with non-valid OBD2 data can be received on the CAN bus. We're not interested in those, therefore we want to filter them out.
-  // Valid extended CAN IDs are in the range [0x18DAF100 .. 0x18DAF1FF], so we setup a filter to only receive CAN IDs in the range [0x18000000 .. 0x18FFFFFF]
-  twai_filter_config_t canFilter;
-  canFilter.acceptance_code = 0x18000000U << 3;
-  canFilter.acceptance_mask = 0x00FFFFFFU << 3;
-  canFilter.single_filter = true;
+  // In setup(): accepteer 11-bit standaard frames rond 0x7E8 (of gebruik TWAI_FILTER_CONFIG_ACCEPT_ALL)
+  twai_filter_config_t canFilter = TWAI_FILTER_CONFIG_ACCEPT_ALL(); 
   int canL = 4;
   int canH = 5;
   if (!strcmp("1", getNonVolatile(nvs, "swap_mode").c_str())) {
