@@ -1,4 +1,4 @@
-const char *monitorGraphHtml = R"rawliteral(
+const char monitorGraphHtml[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="nl">
 <head>

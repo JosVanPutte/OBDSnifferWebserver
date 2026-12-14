@@ -1,4 +1,4 @@
-const char *monitorBarHtml = R"rawliteral(
+const char monitorBarHtml[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="nl">
 <head>

@@ -1,4 +1,4 @@
-const char *rootHtml = R"rawliteral(
+const char rootHtml[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <head>
     <meta charset="UTF-8">

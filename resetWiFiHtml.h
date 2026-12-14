@@ -1,4 +1,4 @@
-const char *resetWiFiHtml = R"rawliteral(
+const char resetWiFiHtml[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="nl">
 <head>
