@@ -80,21 +80,22 @@ void tryConnect() {
 // Web server
 AsyncWebServer OBDServer(80);
 
-const size_t capacity = JSON_OBJECT_SIZE(8);
+const size_t capacity = JSON_OBJECT_SIZE(14);
 StaticJsonDocument<capacity> jsonConfig;
 boolean jsonValid = false;
 
 struct CANConfig {
+    uint16_t reqId;
+    uint8_t mode;
     int offset;
     int bits;
     float factor;
-    float minValue;    // De "minimale waarde" voor bytes
-    bool isByte;       // True als type "byte" is
-    bool isInteger;    // True als type "integer" is
+    float minValue;
+    bool isByte;
+    bool isInteger;
     bool isLittleEndian;
     int ms;
 };
-CANConfig currentCfg; // De actieve configuratie
 
 const char *getConfig(const char *id) {
   if (jsonValid && jsonConfig.containsKey(id)) {
@@ -118,49 +119,68 @@ float getFloatConfig(const char *id) {
   return atof(val.c_str());
 }
 
+uint16_t getHexConfig(const char *id, uint16_t defaultVal) {
+  String val = getConfig(id);
+  val.trim();
+  if (val.isEmpty()) {
+    return defaultVal;
+  }
+  return (uint16_t)strtol(val.c_str(), NULL, 16);
+}
+
 
 void initConfig() {
+    currentCfg.reqId = getHexConfig("req_id", 0x7DF);
+    currentCfg.mode = (uint8_t)getHexConfig("mode", 0x01);
     currentCfg.offset = getIntConfig("offset");
     currentCfg.bits = getIntConfig("bits");
     currentCfg.factor = getFloatConfig("factor");
-    currentCfg.minValue = getFloatConfig("min"); // Zorg dat "min" in je brondata staat
-   
-    // Cache de string-vergelijkingen naar booleans
+    currentCfg.minValue = getFloatConfig("min");
+
     const char* type = getConfig("datatype");
     currentCfg.isByte = (strcmp(type, "byte") == 0);
     currentCfg.isInteger = (strcmp(type, "integer") == 0);
-   
+
     const char* endian = getConfig("endian");
     currentCfg.isLittleEndian = (strcmp(endian, "little") == 0);
+
     int ms = getIntConfig("ms");
     if (ms < 100) {
       ms = 500;
     }
     currentCfg.ms = ms;
-}
+} CANConfig currentCfg; // De actieve configuratie
+
+StaticJsonDocument<1024> jsonConfig;
+boolean jsonValid = false;
 
 void config(AsyncWebServerRequest *request) {
   int pars = request->params();
   Serial.print("GOT HTTP_POST params =");
   Serial.println(pars);
-  while(--pars >= 0) {
+  while (--pars >= 0) {
     const AsyncWebParameter *p = request->getParam(pars);
     Serial.printf("%s = %s\n", p->name().c_str(), p->value().c_str());
     jsonConfig[p->name().c_str()] = p->value().c_str();
   }
+
+  jsonValid = true;
+
   String configStr;
   if (!serializeJson(jsonConfig, configStr)) {
     Serial.println("Failed to serialize");
   } else {
-    Serial.println(configStr) ;
+    Serial.println(configStr);
     setNonVolatile(nvs, "config", configStr.c_str());
     initConfig();
     PID = (uint16_t)strtol(getConfig("code"), NULL, 16);
-    Serial.printf("label %s PID %s = %d\n", getConfig("name"),getConfig("code"), PID);
-    jsonValid = true;
+    Serial.printf("label %s req_id 0x%X mode 0x%X PID %s = %d\n",
+                  getConfig("name"), currentCfg.reqId, currentCfg.mode,
+                  getConfig("code"), PID);
   }
   request->send(200, "text/html", (uint8_t *)rootHtml, strlen(rootHtml));
 }
+
 void wifi(AsyncWebServerRequest *request) {
   int pars = request->params();
   Serial.print("GOT HTTP_POST params =");
@@ -204,41 +224,117 @@ int16_t getPID(const CanFrame& frame)
   return (pidLengthInBytes == 1) ? frame.data[2] : getInt16(&frame.data[2], true);
 }
 
-void CANReader(void *par) {
-	// In CANReader task: stuur elke interval een OBD-II request voor de geconfigureerde 1-byte PID
-	uint32_t lastReq = 0;
-	while (1) {
-	  uint32_t now = millis();
-	  uint32_t interval = currentCfg.ms > 0 ? (uint32_t)currentCfg.ms : 500;
-	  if (now - lastReq >= interval && PID > 0) {
-		lastReq = now;
-		CanFrame req = {0};
-		req.identifier = 0x7DF;
-		req.extd = 0;
-		req.rtr = 0;
-		req.data_length_code = 8;
-		req.data[0] = 0x02;
-		req.data[1] = 0x01;
-		req.data[2] = (uint8_t)(PID & 0xFF);
-		ESP32Can.writeFrame(req);
-	  }
+struct RawLogEntry {
+  uint32_t id;
+  uint8_t dlc;
+  uint8_t data[8];
+};
 
-	  CanFrame rxFrame;
-	  while (ESP32Can.readFrame(rxFrame)) {
-		// Standaard OBD-II response (0x7E8..0x7EF): data[1] == (0x40 | mode), data[2] == PID
-		if (!rxFrame.extd && rxFrame.identifier >= 0x7E8 && rxFrame.identifier <= 0x7EF) {
-		  if (rxFrame.data_length_code >= 4 && rxFrame.data[1] == 0x41 && rxFrame.data[2] == (uint8_t)(PID & 0xFF)) {
-			digitalWrite(BLUE, HIGH);
-			portENTER_CRITICAL(&frameMux);
-			CANFrame = rxFrame;
-			portEXIT_CRITICAL(&frameMux);
-		  }
-		}
-	  }
-	  delay(1);
-	  digitalWrite(BLUE, LOW);
-	}
+const size_t RAW_LOG_SIZE = 24;
+RawLogEntry rawLog[RAW_LOG_SIZE];
+size_t rawLogHead = 0;
+size_t rawLogCount = 0;
+portMUX_TYPE rawLogMux = portMUX_INITIALIZER_UNLOCKED;
+
+void logRawFrame(const CanFrame &f) {
+  portENTER_CRITICAL(&rawLogMux);
+  rawLog[rawLogHead].id = f.identifier;
+  rawLog[rawLogHead].dlc = f.data_length_code;
+  for (int i = 0; i < 8; i++) {
+    rawLog[rawLogHead].data[i] = (i < f.data_length_code) ? f.data[i] : 0;
+  }
+  rawLogHead = (rawLogHead + 1) % RAW_LOG_SIZE;
+  if (rawLogCount < RAW_LOG_SIZE) rawLogCount++;
+  portEXIT_CRITICAL(&rawLogMux);
 }
+
+void CANReader(void *par) {
+  uint32_t lastReq = 0;
+
+  while (1) {
+    uint32_t now = millis();
+    uint32_t interval = currentCfg.ms > 0 ? (uint32_t)currentCfg.ms : 500;
+    uint16_t reqId = currentCfg.reqId > 0 ? currentCfg.reqId : 0x7DF;
+    uint8_t mode = currentCfg.mode > 0 ? currentCfg.mode : 0x01;
+    uint16_t expectedRespId = reqId + 8; // bijv. 0x7DF -> 0x7E7/0x7E8, 0x7E4 -> 0x7EC
+
+    // 1. Periodiek request sturen op basis van reqId, mode en PID
+    if (now - lastReq >= interval) {
+      lastReq = now;
+
+      CanFrame req = {0};
+      req.identifier = reqId;
+      req.extd = 0;
+      req.rtr = 0;
+      req.data_length_code = 8;
+
+      if (mode == 0x22) {
+        // UDS ReadDataByIdentifier (2-byte ID in PID, bijv. 0x0105 -> 03 22 01 05)
+        req.data[0] = 0x03;
+        req.data[1] = 0x22;
+        req.data[2] = (uint8_t)((PID >> 8) & 0xFF);
+        req.data[3] = (uint8_t)(PID & 0xFF);
+      } else {
+        // Standaard OBD-II single-frame request (1-byte PID, bijv. 0x05 -> 02 01 05)
+        req.data[0] = 0x02;
+        req.data[1] = mode;
+        req.data[2] = (uint8_t)(PID & 0xFF);
+      }
+
+      ESP32Can.writeFrame(req);
+    }
+
+    // 2. Binnenkomende frames lezen en verwerken
+    CanFrame rxFrame;
+    while (ESP32Can.readFrame(rxFrame)) {
+      if (rxFrame.extd || rxFrame.data_length_code < 3) {
+        continue;
+      }
+
+      // A. Single-frame antwoord (bijv. standaard OBD-II op 0x7E8)
+      uint8_t pciType = rxFrame.data[0] & 0xF0;
+      if (pciType == 0x00 && rxFrame.identifier >= 0x7E8 && rxFrame.identifier <= 0x7EF) {
+		logRawFrame(rxFrame);
+        uint8_t respService = rxFrame.data[1];
+        uint8_t respPid = rxFrame.data[2];
+        if (respService == (uint8_t)(mode + 0x40) && respPid == (uint8_t)(PID & 0xFF)) {
+          digitalWrite(BLUE, HIGH);
+          portENTER_CRITICAL(&frameMux);
+          CANFrame = rxFrame;
+          portEXIT_CRITICAL(&frameMux);
+        }
+      }
+      // B. Multi-frame ISO-TP op verwachte response-ID (bijv. 0x7EC voor Kona BMS 0x7E4)
+      else if (rxFrame.identifier == expectedRespId) {
+        if (pciType == 0x10) {
+          // First Frame: stuur Flow Control (Continue To Send) terug naar reqId
+          CanFrame fc = {0};
+          fc.identifier = reqId;
+          fc.extd = 0;
+          fc.rtr = 0;
+          fc.data_length_code = 8;
+          fc.data[0] = 0x30;
+          fc.data[1] = 0x00;
+          fc.data[2] = 0x00;
+          ESP32Can.writeFrame(fc);
+        } else if (pciType == 0x20) {
+          // Consecutive Frame (0x21..0x2F): bewaar het frame met de gezochte byte
+          // Pas 0x24 en offset aan op basis van je Serial-log op het voertuig
+          if (rxFrame.data[0] == 0x24) {
+            digitalWrite(BLUE, HIGH);
+            portENTER_CRITICAL(&frameMux);
+            CANFrame = rxFrame;
+            portEXIT_CRITICAL(&frameMux);
+          }
+        }
+      }
+    }
+
+    delay(1);
+    digitalWrite(BLUE, LOW);
+  }
+}
+
 float getCANValue() {
     digitalWrite(BUILTIN, HIGH);
    
@@ -329,7 +425,32 @@ void setup() {
     String json = "{\"waarde\": " + String(CANValue, nrDecimals) + "}";
     request->send(200, "application/json", json);
   });
-    
+  OBDServer.on("/help.html", HTTP_GET, [](AsyncWebServerRequest *request) {
+  request->send(200, "text/html", (uint8_t *)helpHtml, strlen(helpHtml));
+  });
+  OBDServer.on("/raw", HTTP_GET, [](AsyncWebServerRequest *request) {
+	  String out = "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta http-equiv='refresh' content='1'>"
+				   "<style>body{font-family:monospace;padding:20px;}table{border-collapse:collapse;}td,th{border:1px solid #ccc;padding:6px 10px;}</style></head><body>"
+				   "<h3>Laatste CAN frames</h3><table><tr><th>ID</th><th>Hex bytes</th><th>Dec bytes (0..7)</th></tr>";
+	  portENTER_CRITICAL(&rawLogMux);
+	  size_t count = rawLogCount;
+	  size_t start = (rawLogHead + RAW_LOG_SIZE - count) % RAW_LOG_SIZE;
+	  for (size_t i = 0; i < count; i++) {
+		RawLogEntry e = rawLog[(start + i) % RAW_LOG_SIZE];
+		out += "<tr><td>0x" + String(e.id, HEX) + "</td><td>";
+		String decStr = "";
+		for (int b = 0; b < e.dlc; b++) {
+		  if (e.data[b] < 0x10) out += "0";
+		  out += String(e.data[b], HEX) + " ";
+		  decStr += String(b) + ":" + String(e.data[b]) + " ";
+		}
+		out += "</td><td>" + decStr + "</td></tr>";
+	  }
+	  portEXIT_CRITICAL(&rawLogMux);
+
+	  out += "</table></body></html>";
+	  request->send(200, "text/html", out);
+  });
   OBDServer.on("/reset-wifi.html", [](AsyncWebServerRequest *request) {
     int pars = request->params();
     Serial.print("configuratie GOT params =");
@@ -369,6 +490,10 @@ void setup() {
       char buf[10];
       String configPage = "/config.html?name=";
       configPage.concat(getConfig("name"));
+	  configPage.concat("&req_id=");
+      configPage.concat(getConfig("req_id"));
+      configPage.concat("&mode=");
+      configPage.concat(getConfig("mode"));
       configPage.concat("&code=");
       configPage.concat(getConfig("code"));
       configPage.concat("&offset=");
