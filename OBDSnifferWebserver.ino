@@ -6,6 +6,7 @@
 #include <ArduinoJson.h>
 #include "storage.h"
 #include "rootHtml.h"
+#include "helpHtml.h"
 #include "resetWiFiHtml.h"
 #include "configHtml.h"
 #include "testNumberHtml.h"
@@ -127,7 +128,7 @@ uint16_t getHexConfig(const char *id, uint16_t defaultVal) {
   }
   return (uint16_t)strtol(val.c_str(), NULL, 16);
 }
-
+CANConfig currentCfg;
 
 void initConfig() {
     currentCfg.reqId = getHexConfig("req_id", 0x7DF);
@@ -149,10 +150,7 @@ void initConfig() {
       ms = 500;
     }
     currentCfg.ms = ms;
-} CANConfig currentCfg; // De actieve configuratie
-
-StaticJsonDocument<1024> jsonConfig;
-boolean jsonValid = false;
+}; // De actieve configuratie
 
 void config(AsyncWebServerRequest *request) {
   int pars = request->params();
@@ -178,7 +176,7 @@ void config(AsyncWebServerRequest *request) {
                   getConfig("name"), currentCfg.reqId, currentCfg.mode,
                   getConfig("code"), PID);
   }
-  request->send(200, "text/html", (uint8_t *)rootHtml, strlen(rootHtml));
+  request->send(200, "text/html", rootHtml);
 }
 
 void wifi(AsyncWebServerRequest *request) {
@@ -190,7 +188,7 @@ void wifi(AsyncWebServerRequest *request) {
     Serial.printf("%s = %s\n", p->name().c_str(), p->value().c_str());
     setNonVolatile(nvs, p->name().c_str(), p->value().c_str());
   }
-  request->send(200, "text/html", (uint8_t *)rootHtml, strlen(rootHtml));
+  request->send(200, "text/html", rootHtml);
 }
 
 // Can Frame
@@ -417,7 +415,7 @@ void setup() {
 
   // Web routes
   OBDServer.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
-    request->send(200, "text/html", (const uint8_t *)rootHtml, strlen_P(rootHtml));
+    request->send(200, "text/html", rootHtml);
   });
   OBDServer.on("/get-value", [](AsyncWebServerRequest *request) {
     float CANValue = getCANValue();
@@ -426,7 +424,7 @@ void setup() {
     request->send(200, "application/json", json);
   });
   OBDServer.on("/help.html", HTTP_GET, [](AsyncWebServerRequest *request) {
-  request->send(200, "text/html", (const uint8_t *)helpHtml, strlen_P(helpHtml));
+  request->send(200, "text/html", helpHtml);
   });
   OBDServer.on("/raw", HTTP_GET, [](AsyncWebServerRequest *request) {
 	  String out = "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta http-equiv='refresh' content='1'>"
@@ -478,14 +476,14 @@ void setup() {
     request->redirect(wifiPage);
   });
   OBDServer.on("/wifi.html", [](AsyncWebServerRequest *request) {
-    request->send(200, "text/html", (const uint8_t *)resetWiFiHtml, strlen_P(resetWiFiHtml));
+    request->send(200, "text/html", resetWiFiHtml);
   });
   OBDServer.on("/configuratie.html", [](AsyncWebServerRequest *request) {
     int pars = request->params();
     Serial.print("configuratie GOT params =");
     Serial.println(pars);
     if (!strlen(getConfig("viz_type"))) {
-      request->send(200, "text/html", (uint8_t *)configHtml, strlen(configHtml));
+      request->send(200, "text/html", configHtml);
     } else {
       char buf[10];
       String configPage = "/config.html?name=";
@@ -532,11 +530,11 @@ void setup() {
       int pars = request->params();
       Serial.print("config GOT params =");
       Serial.println(pars);
-      request->send(200, "text/html", (const uint8_t *)configHtml, strlen_P(configHtml));
+      request->send(200, "text/html", configHtml);
   });
   OBDServer.on("/visualisation.html", [](AsyncWebServerRequest *request) {
     if (!strlen(getConfig("viz_type"))) {
-      request->send(200, "text/html", (const uint8_t *)configHtml, strlen_P(configHtml));
+      request->send(200, "text/html", configHtml);
     } else {
       String testingPage = "/visualisation";
       testingPage.concat(getConfig("viz_type"));
@@ -552,7 +550,7 @@ void setup() {
   });
   OBDServer.on("/test.html", [](AsyncWebServerRequest *request) {
     if (!strlen(getConfig("viz_type"))) {
-      request->send(200, "text/html", (const uint8_t *)configHtml, strlen_P(configHtml));
+      request->send(200, "text/html", configHtml);
     } else {
       String testingPage = "/test";
       testingPage.concat(getConfig("viz_type"));
@@ -574,7 +572,7 @@ void setup() {
       const AsyncWebParameter *p = request->getParam(pars);
       Serial.printf("%s = %s\n", p->name().c_str(), p->value().c_str());
     }
-    request->send(200, "text/html", (const uint8_t *)testNumberHtml, strlen_P(testNumberHtml));
+    request->send(200, "text/html", testNumberHtml);
   });
   OBDServer.on("/testpie.html", [](AsyncWebServerRequest *request) {
     int pars = request->params();
@@ -584,7 +582,7 @@ void setup() {
       const AsyncWebParameter *p = request->getParam(pars);
       Serial.printf("%s = %s\n", p->name().c_str(), p->value().c_str());
     }
-    request->send(200, "text/html", (const uint8_t *)testPieHtml, strlen_P(testPieHtml));
+    request->send(200, "text/html", testPieHtml);
   });
   OBDServer.on("/testbar.html", [](AsyncWebServerRequest *request) {
     int pars = request->params();
@@ -594,7 +592,7 @@ void setup() {
       const AsyncWebParameter *p = request->getParam(pars);
       Serial.printf("%s = %s\n", p->name().c_str(), p->value().c_str());
     }
-    request->send(200, "text/html", (const uint8_t *)testBarHtml, strlen_P(testBarHtml));
+    request->send(200, "text/html", testBarHtml);
   });
   OBDServer.on("/testgraph.html", [](AsyncWebServerRequest *request) {
     int pars = request->params();
@@ -604,7 +602,7 @@ void setup() {
       const AsyncWebParameter *p = request->getParam(pars);
       Serial.printf("%s = %s\n", p->name().c_str(), p->value().c_str());
     }
-    request->send(200, "text/html", (const uint8_t *)testGraphHtml, strlen_P(testGraphHtml));
+    request->send(200, "text/html", testGraphHtml);
   });
   OBDServer.on("/monitor.html", [](AsyncWebServerRequest *request) {
     if (!strlen(getConfig("viz_type"))) {
@@ -632,7 +630,7 @@ void setup() {
       const AsyncWebParameter *p = request->getParam(pars);
       Serial.printf("%s = %s\n", p->name().c_str(), p->value().c_str());
     }
-    request->send(200, "text/html", (const uint8_t *)monitorNumberHtml, strlen_P(monitorNumberHtml));
+    request->send(200, "text/html", monitorNumberHtml);
   });
   OBDServer.on("/monitorpie.html", [](AsyncWebServerRequest *request) {
     int pars = request->params();
@@ -642,7 +640,7 @@ void setup() {
       const AsyncWebParameter *p = request->getParam(pars);
       Serial.printf("%s = %s\n", p->name().c_str(), p->value().c_str());
     }
-    request->send(200, "text/html", (const uint8_t *)monitorPieHtml, strlen_P(monitorPieHtml));
+    request->send(200, "text/html", monitorPieHtml);
   });
   OBDServer.on("/monitorbar.html", [](AsyncWebServerRequest *request) {
     int pars = request->params();
@@ -652,7 +650,7 @@ void setup() {
       const AsyncWebParameter *p = request->getParam(pars);
       Serial.printf("%s = %s\n", p->name().c_str(), p->value().c_str());
     }
-    request->send(200, "text/html", (const uint8_t *)monitorBarHtml, strlen_P(monitorBarHtml));
+    request->send(200, "text/html", monitorBarHtml);
   });
   OBDServer.on("/monitorgraph.html", [](AsyncWebServerRequest *request) {
     int pars = request->params();
@@ -662,7 +660,7 @@ void setup() {
       const AsyncWebParameter *p = request->getParam(pars);
       Serial.printf("%s = %s\n", p->name().c_str(), p->value().c_str());
     }
-    request->send(200, "text/html", (const uint8_t *)monitorGraphHtml, strlen_P(monitorGraphHtml));
+    request->send(200, "text/html", monitorGraphHtml);
   });
   OBDServer.on("/config", HTTP_POST, config);
   OBDServer.on("/wifi", HTTP_POST, wifi);
